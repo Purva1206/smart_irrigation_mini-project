@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import './App.css';
+const API_URL = import.meta.env.VITE_API_URL || '';
 
 // Display-only helper: one labelled bar per fuzzy set
 function FuzzyRow({ label, value }) {
@@ -72,7 +73,7 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(`/api/membership?temperature=${temperature}&moisture=${moisture}`, {
+    fetch(`${API_URL}/api/membership?temperature=${temperature}&moisture=${moisture}`, {
       signal: controller.signal,
     })
       .then((r) => {
@@ -111,7 +112,7 @@ function App() {
 
   const handleCalculate = async () => {
     try {
-      const res = await fetch(`/api/irrigation?temperature=${temperature}&moisture=${moisture}`);
+      const res = await fetch(`${API_URL}/api/irrigation?temperature=${temperature}&moisture=${moisture}`);
       if (!res.ok) throw new Error('bad response');
       setResult(await res.json());
       setApiError(false);

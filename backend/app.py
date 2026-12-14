@@ -1,3 +1,4 @@
+import os
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -8,7 +9,7 @@ from fuzzy_logic import (
     get_temperature_membership,
 )
 
-PORT = 5000
+PORT = int(os.environ.get("PORT", 5000))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,5 +46,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"Fuzzy API running on http://localhost:{PORT}")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    print(f"Fuzzy API running on port {PORT}")
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

@@ -1,125 +1,251 @@
-def get_temperature_membership(temp):
-    # Low: [0, 0, 15, 25]
-    if temp <= 15:
-        low = 1
-    elif temp < 25:
-        low = (25 - temp) / (25 - 15)
-    else:
-        low = 0
-
-    # Medium: triangular [15, 25, 35]
-    if temp <= 15 or temp >= 35:
-        medium = 0
-    elif temp <= 25:
-        medium = (temp - 15) / (25 - 15)
-    else:
-        medium = (35 - temp) / (35 - 25)
-
-    # High: [25, 35, 50, 50]
-    if temp <= 25:
-        high = 0
-    elif temp < 35:
-        high = (temp - 25) / (35 - 25)
-    else:
-        high = 1
-
-    return {"low": low, "medium": medium, "high": high}
+from crops import DEFAULT_CROP, DEFAULT_STAGE, get_profile, get_stage, taw_mm
 
 
-def get_moisture_membership(moisture):
-    # Dry: [0, 0, 25, 45]
-    if moisture <= 25:
-        dry = 1
-    elif moisture < 45:
-        dry = (45 - moisture) / (45 - 25)
-    else:
-        dry = 0
+def trap(x, a, b, c, d):
+    if x < a or x > d:
+        return 0.0
+    if b <= x <= c:
+        return 1.0
+    if x < b:
+        return (x - a) / (b - a)
+    return (d - x) / (d - c)
 
-    # Medium: triangular [25, 50, 75]
-    if moisture <= 25 or moisture >= 75:
-        medium = 0
-    elif moisture <= 50:
-        medium = (moisture - 25) / (50 - 25)
-    else:
-        medium = (75 - moisture) / (75 - 50)
 
-    # Wet: [55, 75, 100, 100]
-    if moisture <= 55:
-        wet = 0
-    elif moisture < 75:
-        wet = (moisture - 55) / (75 - 55)
-    else:
-        wet = 1
+def ramp_down(x, a, b):
+    return 1.0 if x <= a else 0.0 if x >= b else (b - x) / (b - a)
 
-    return {"dry": dry, "medium": medium, "wet": wet}
 
-DURATION_CENTERS = {
-    "No Irrigation": 0,
-    "Short": 20,
-    "Medium": 40,
-    "Long": 60,
+def ramp_up(x, a, b):
+    return 0.0 if x <= a else 1.0 if x >= b else (x - a) / (b - a)
+
+
+def triangle(x, a, b, c):
+    return 0.0 if x <= a or x >= c else (x - a) / (b - a) if x <= b else (c - x) / (c - b)
+
+HUMIDITY = (20, 45, 80)
+
+WIND = (1, 2, 6)
+
+
+def _three(x, bounds, names):
+    a, b, c = bounds
+    return {
+        names[0]: ramp_down(x, a, b),
+        names[1]: triangle(x, a, b, c),
+        names[2]: ramp_up(x, b, c),
+    }
+
+
+def get_temperature_membership(temp, crop=DEFAULT_CROP):
+    return _three(temp, get_profile(crop)["temp"], ("low", "medium", "high"))
+
+
+def moisture_bounds(crop=DEFAULT_CROP):
+    p = get_profile(crop)["p"]
+    return (0, round((1 - p) * 100, 1), 100)
+
+
+def get_moisture_membership(moisture, crop=DEFAULT_CROP):
+    return _three(moisture, moisture_bounds(crop), ("dry", "medium", "wet"))
+
+
+def get_humidity_membership(h):
+    return _three(h, HUMIDITY, ("low", "medium", "high"))
+
+
+def get_wind_membership(w):
+    return _three(w, WIND, ("low", "medium", "high"))
+
+
+
+VAR_NAMES = {
+    "temp": "Temperature", "humidity": "Humidity", "wind": "Wind",
+    "moisture": "Soil", "demand": "Evaporation demand",
 }
 
-# (tempKey, tempLabel, moistureKey, moistureLabel, result)
-RULES = [
-    ("low", "Low", "wet", "Wet", "No Irrigation"),
-    ("low", "Low", "medium", "Medium", "Short"),
-    ("low", "Low", "dry", "Dry", "Medium"),
-    ("medium", "Medium", "wet", "Wet", "No Irrigation"),
-    ("medium", "Medium", "medium", "Medium", "Medium"),
-    ("medium", "Medium", "dry", "Dry", "Long"),
-    ("high", "High", "wet", "Wet", "Short"),
-    ("high", "High", "medium", "Medium", "Medium"),
-    ("high", "High", "dry", "Dry", "Long"),
+
+def is_(var, label):
+    return ("is", var, label)
+
+
+def and_(*nodes):
+    return ("and",) + nodes
+
+
+def or_(*nodes):
+    return ("or",) + nodes
+
+
+def evaluate(node, F):
+    kind = node[0]
+    if kind == "is":
+        return F[node[1]][node[2]]
+    values = [evaluate(n, F) for n in node[1:]]
+    return min(values) if kind == "and" else max(values)
+
+
+def describe(node):
+    kind = node[0]
+    if kind == "is":
+        return f"{VAR_NAMES[node[1]]} is {node[2].title()}"
+    joined = f" {kind.upper()} ".join(describe(n) for n in node[1:])
+    return f"({joined})" if kind == "or" else joined
+
+
+DEMAND_SETS = {
+    "low": lambda x: ramp_down(x, 25, 50),
+    "medium": lambda x: triangle(x, 25, 50, 75),
+    "high": lambda x: ramp_up(x, 50, 75),
+}
+
+STAGE1_RULES = [
+    (and_(is_("temp", "high"), is_("humidity", "low")), "high"),
+    (and_(is_("temp", "high"), is_("humidity", "medium")), "high"),
+    (and_(is_("temp", "high"), is_("humidity", "high")), "medium"),
+    (and_(is_("temp", "medium"), is_("humidity", "low")), "medium"),
+    (and_(is_("temp", "medium"), is_("humidity", "medium")), "medium"),
+    (and_(is_("temp", "medium"), is_("humidity", "high")), "low"),
+    (is_("temp", "low"), "low"),
+    (and_(is_("wind", "high"), or_(is_("temp", "medium"), is_("temp", "high"))), "high"),
+    (and_(is_("wind", "low"), is_("humidity", "high")), "low"),
 ]
 
 
-def _js_round(x):
-    import math
-    return int(math.floor(x + 0.5))
+OUT_SETS = {   
+    "none": (0.0, 0.0, 0.1, 0.25),
+    "short": (0.1, 0.3, 0.3, 0.5),
+    "medium": (0.3, 0.55, 0.55, 0.8),
+    "long": (0.55, 0.9, 1.0, 1.0),
+}
+OUT_TITLES = {"none": "No Irrigation", "short": "Short", "medium": "Medium", "long": "Long"}
+NONE_CUTOFF = 0.12  
 
 
-def calculate_fuzzy_irrigation(temp, moisture):
-    temp_fuzzy = get_temperature_membership(temp)
-    moisture_fuzzy = get_moisture_membership(moisture)
+def _base(moisture, demand, out):
+    return (and_(is_("moisture", moisture), is_("demand", demand)), out)
 
-    numerator = 0.0
-    denominator = 0.0
-    active_rule = None
-    max_weight = -1
 
-    for temp_key, temp_label, moist_key, moist_label, result in RULES:
-        weight = min(temp_fuzzy[temp_key], moisture_fuzzy[moist_key])  # fuzzy AND
-        numerator += weight * DURATION_CENTERS[result]
-        denominator += weight
-        if weight > max_weight:
-            max_weight = weight
-            active_rule = (temp_label, moist_label, result)
+STAGE2_RULES = [
+    _base("dry", "low", "medium"),
+    _base("dry", "medium", "long"),
+    _base("dry", "high", "long"),
+    _base("medium", "low", "short"),
+    _base("medium", "medium", "medium"),
+    _base("medium", "high", "medium"),
+    _base("wet", "low", "none"),
+    _base("wet", "medium", "none"),
+    _base("wet", "high", "short"),
+]
 
-    duration = _js_round(numerator / denominator) if denominator > 0 else 0
+def _centroid(universe, strengths, shape_of):
+    num = den = 0.0
+    for x in universe:
+        mu = 0.0
+        for label, s in strengths.items():
+            if s > 0:
+                mu = max(mu, min(s, shape_of(label, x)))
+        num += x * mu
+        den += mu
+    return (num / den) if den > 0 else None
 
-    if duration > 45:
-        category = "Long Irrigation"
-    elif duration > 25:
-        category = "Medium Irrigation"
-    elif duration > 5:
-        category = "Short Irrigation"
-    else:
+
+def _fire(rules, F):
+    strengths = {}
+    fired = []
+    for cond, out in rules:
+        s = evaluate(cond, F)
+        strengths[out] = max(strengths.get(out, 0.0), s)
+        if s > 0:
+            fired.append({"text": f"IF {describe(cond)} THEN {out.title()}", "strength": round(s, 3), "output": out})
+    return strengths, fired
+
+
+def _label_of(memberships):
+    return max(memberships, key=memberships.get)
+
+
+def memberships_for(temp, moisture, humidity, wind, crop=DEFAULT_CROP):
+    return {
+        "temp": get_temperature_membership(temp, crop),
+        "humidity": get_humidity_membership(humidity),
+        "wind": get_wind_membership(wind),
+        "moisture": get_moisture_membership(moisture, crop),
+    }
+
+
+def calculate_fuzzy_irrigation(temp, moisture, crop=DEFAULT_CROP, humidity=45, wind=2,
+                               stage=DEFAULT_STAGE, et0=None):
+    """moisture is % of plant-available water (0 = wilting point, 100 = field capacity)."""
+    stage_title, kc = get_stage(crop, stage)
+    F = memberships_for(temp, moisture, humidity, wind, crop)
+
+    # ---- stage 1: evaporation demand
+    s1, fired1 = _fire(STAGE1_RULES, F)
+    demand = _centroid(range(0, 101), s1, lambda lab, x: DEMAND_SETS[lab](x))
+    if demand is None:
+        demand = 50.0
+    F["demand"] = {k: f(demand) for k, f in DEMAND_SETS.items()}
+
+    s2, fired2 = _fire(STAGE2_RULES, F)
+    raw = _centroid(range(0, 101), s2, lambda lab, x: trap(x / 100.0, *OUT_SETS[lab]))
+    raw = 0.0 if raw is None else raw
+    if raw < NONE_CUTOFF * 100:
+        raw = 0.0
+    share = round(raw, 1)
+
+    if share < 10:
         category = "No Irrigation"
-
-    if active_rule and max_weight > 0:
-        t, m, r = active_rule
-        active_rule_text = f"{t} Temperature + {m} Soil → {r} Irrigation"
-        explanation_text = f"{t} temperature and {m.lower()} soil → {r} irrigation recommended."
+    elif share < 35:
+        category = "Short Irrigation"
+    elif share < 65:
+        category = "Medium Irrigation"
     else:
-        active_rule_text = "No strongly active rule"
-        explanation_text = "Normal conditions → Minimum or no irrigation needed."
+        category = "Long Irrigation"
+
+    etc_mm = round(kc * et0, 2) if et0 is not None else None
+    depth_mm = round(share / 100.0 * etc_mm, 2) if etc_mm is not None else None
+
+    for r in fired1:
+        r["stage"] = 1
+    for r in fired2:
+        r["stage"] = 2
+    fired = sorted(fired1 + fired2, key=lambda r: (r["stage"], -r["strength"]))
 
     return {
-        "tempFuzzy": temp_fuzzy,
-        "moistureFuzzy": moisture_fuzzy,
-        "durationMinutes": duration,
+        "crop": crop or DEFAULT_CROP,
+        "stage": stage or DEFAULT_STAGE,
+        "stageTitle": stage_title,
+        "stageKc": kc,
+        "memberships": F,
+        "demandIndex": round(demand, 1),
+        "demandLabel": _label_of(F["demand"]),
+        "sharePercent": share,
+        "etcMm": etc_mm,
+        "depthMm": depth_mm,
         "category": category,
-        "activeRuleText": active_rule_text,
-        "explanationText": explanation_text,
+        "firedRules": fired,
+    }
+
+
+def temp_word(temp):
+    if temp < 18:
+        return "cool"
+    if temp < 28:
+        return "mild"
+    if temp < 34:
+        return "warm"
+    return "hot"
+
+
+def plain_reasons(result, temp):
+    """Short plain-language phrases describing the day (used by the schedule)."""
+    F = result["memberships"]
+    hum = {"low": "dry air", "medium": "average humidity", "high": "humid air"}[_label_of(F["humidity"])]
+    wind = {"low": "calm wind", "medium": "a light breeze", "high": "strong wind"}[_label_of(F["wind"])]
+    soil = {"dry": "dry", "medium": "moderately moist", "wet": "well watered"}[_label_of(F["moisture"])]
+    return {
+        "weather": f"{temp_word(temp).capitalize()} ({temp:.0f}°C) with {hum} and {wind}",
+        "soil": soil,
+        "windy": F["wind"]["high"] > 0.5,
+        "demand": result["demandLabel"],
     }
